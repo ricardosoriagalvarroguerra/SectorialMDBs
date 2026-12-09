@@ -1,0 +1,51 @@
+# Actualiza data/ids desde la API del Banco Mundial (International Debt Statistics).
+# Corre el día 10 de cada mes y también a mano (Actions → "Actualizar IDS" → Run workflow).
+# Sólo hace commit si hay una edición nueva y la validación pasa.
+name: Actualizar IDS
+
+on:
+  schedule:
+    - cron: "17 6 10 * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Descargar aunque la edición no haya cambiado"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: actualizar-ids
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: pip install pandas pyarrow requests
+
+      - name: Descargar y validar IDS
+        run: python scripts/update_ids.py ${{ inputs.force && '--force' || '' }}
+
+      - name: Guardar cambios
+        run: |
+          if git diff --quiet -- data/ids; then
+            echo "Sin cambios en data/ids."
+            exit 0
+          fi
+          edicion=$(python -c "import json; print(json.load(open('data/ids/metadata.json'))['edicion_ids_lastupdated'])")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/ids
+          git commit -m "Actualizar IDS a la edición ${edicion}"
+          git push

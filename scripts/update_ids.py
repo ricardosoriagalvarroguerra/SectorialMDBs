@@ -9,8 +9,16 @@ Genera, en ``data/ids/``:
 
 Uso::
 
-    python scripts/update_ids.py            # descarga completa
-    python scripts/update_ids.py --workers 6
+    python scripts/update_ids.py              # actualiza sólo si hay una edición nueva
+    python scripts/update_ids.py --check      # informa si hay edición nueva (no descarga)
+    python scripts/update_ids.py --force      # descarga aunque la edición no haya cambiado
+
+Flujo: (1) consulta la fecha ``lastupdated`` de IDS en la API y la compara con
+``data/ids/metadata.json``; (2) descarga todas las series; (3) valida la base
+con ``validate_ids.py`` (identidades contables, cobertura, rangos); (4) sólo si
+no hay errores reemplaza los archivos de forma atómica. Si algo falla, los
+datos anteriores quedan intactos. Códigos de salida: 0 = actualizado o sin
+cambios, 1 = error/validación fallida, 10 = hay edición nueva (con --check).
 
 La API (``api.worldbank.org/v2/sources/6``) tiene una latencia alta por consulta
 (~1 minuto), así que las consultas se agrupan en lotes grandes y se ejecutan en
@@ -23,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -263,15 +272,23 @@ def build_series_catalog(series_names: pd.DataFrame) -> pd.DataFrame:
     cat["SC2"] = cat["SC2"].replace(
         {"interest payments": "Interest payments", "principal repayments": "Principal repayments"}
     )
-    return cat
+    return cat.sort_values("series_code").reset_index(drop=True)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workers", type=int, default=8)
-    args = parser.parse_args()
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+def api_edition() -> str | None:
+    """Fecha de la última actualización de IDS publicada en la API."""
 
+    resp = SESSION.get(f"{API}/sources/6?format=json", timeout=300)
+    resp.raise_for_status()
+    return resp.json()[1][0].get("lastupdated")
+
+
+def stored_metadata() -> dict:
+    path = OUT_DIR / "metadata.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def download(workers: int) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
     country_codes = list(COUNTRIES)
     jobs = []
     for cc in country_codes:
@@ -279,10 +296,10 @@ def main() -> None:
             jobs.append(([cc], ser, ["WLD"]))
         jobs.append(([cc], counterpart_series(), [c for c in COUNTERPARTS if c != "WLD"]))
 
-    print(f"Descargando IDS: {len(jobs)} consultas, {args.workers} en paralelo…")
+    print(f"Descargando IDS: {len(jobs)} consultas, {workers} en paralelo…")
     frames, editions = [], set()
     started = time.time()
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(fetch_ids, *job): job for job in jobs}
         for i, fut in enumerate(as_completed(futures), 1):
             job = futures[fut]
@@ -292,15 +309,15 @@ def main() -> None:
             print(f"  [{i}/{len(jobs)}] {job[0][0]} {len(job[1])} series × {len(job[2])} acreedores → {len(df):,} obs "
                   f"({time.time() - started:.0f}s)")
 
+    edition = max((e for e in editions if e), default=None)
     ids = pd.concat(frames, ignore_index=True)
-    ids["vintage"] = "IDS " + (max(e for e in editions if e) if editions else "")
+    ids["vintage"] = f"IDS {edition or ''}".strip()
 
     # Países que salieron de IDS: se conservan los datos anteriores.
     keep_series = set(world_series()) | set(counterpart_series())
     legacy_frames = []
     for code, name in LEGACY_COUNTRIES.items():
-        col = f"{'Costa Rica' if code == 'CRI' else name} [{code}]"
-        legacy_frames.append(legacy_long(LEGACY_DIR / "IDS_CRI_DOM_2024_wide.parquet", col, code, keep_series))
+        legacy_frames.append(legacy_long(LEGACY_DIR / "IDS_CRI_DOM_2024_wide.parquet", f"{name} [{code}]", code, keep_series))
     if legacy_frames:
         legacy = pd.concat(legacy_frames, ignore_index=True)
         legacy["vintage"] = "IDS 2024 (legado)"
@@ -322,17 +339,13 @@ def main() -> None:
 
     gdp, gdp_updated = fetch_gdp(country_codes + list(LEGACY_COUNTRIES))
 
-    ids.to_parquet(OUT_DIR / "ids_long.parquet", index=False, compression="zstd")
-    catalog.to_parquet(OUT_DIR / "ids_series.parquet", index=False, compression="zstd")
-    gdp.to_parquet(OUT_DIR / "gdp.parquet", index=False, compression="zstd")
-
     last_actual = (
         ids[(ids["series_code"] == "DT.DOD.DPPG.CD") & (ids["counterpart_code"] == "WLD")]
         .groupby("country_code", observed=True)["year"].max()
     )
     meta = {
         "fuente": "World Bank – International Debt Statistics (API v2, source 6)",
-        "edicion_ids_lastupdated": max(e for e in editions if e) if editions else None,
+        "edicion_ids_lastupdated": edition,
         "wdi_gdp_lastupdated": gdp_updated,
         "descargado_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "paises": names,
@@ -342,8 +355,74 @@ def main() -> None:
         "observaciones": int(len(ids)),
         "series": int(ids["series_code"].nunique()),
     }
-    (OUT_DIR / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-    print(json.dumps({k: v for k, v in meta.items() if k not in ("paises", "acreedores")}, ensure_ascii=False, indent=2))
+    return ids, catalog, gdp, meta
+
+
+def write_atomic(ids: pd.DataFrame, catalog: pd.DataFrame, gdp: pd.DataFrame, meta: dict) -> None:
+    """Escribe en archivos temporales y los reemplaza de una vez."""
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    targets = {
+        "ids_long.parquet": lambda p: ids.to_parquet(p, index=False, compression="zstd"),
+        "ids_series.parquet": lambda p: catalog.to_parquet(p, index=False, compression="zstd"),
+        "gdp.parquet": lambda p: gdp.to_parquet(p, index=False, compression="zstd"),
+        "metadata.json": lambda p: p.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n"),
+    }
+    tmp_paths = {}
+    try:
+        for name, writer in targets.items():
+            tmp = OUT_DIR / f".{name}.tmp"
+            writer(tmp)
+            tmp_paths[name] = tmp
+        for name, tmp in tmp_paths.items():
+            os.replace(tmp, OUT_DIR / name)
+    finally:
+        for tmp in tmp_paths.values():
+            tmp.unlink(missing_ok=True)
+
+
+def summarize(old: dict, new: dict, ids: pd.DataFrame) -> None:
+    print("\nResumen")
+    print(f"  Edición IDS:        {old.get('edicion_ids_lastupdated', '–')} → {new['edicion_ids_lastupdated']}")
+    print(f"  Último año observado: {old.get('ultimo_anio_observado', '–')} → {new['ultimo_anio_observado']}")
+    print(f"  Observaciones:      {old.get('observaciones', 0):,} → {new['observaciones']:,}")
+    last = new["ultimo_anio_observado"]
+    stock = ids[(ids["series_code"] == "DT.DOD.DPPG.CD") & (ids["counterpart_code"] == "WLD") & (ids["year"] == last)]
+    for cc in ("ARG", "BOL", "BRA", "PRY"):
+        v = stock.loc[stock["country_code"] == cc, "value"]
+        if not v.empty:
+            print(f"  Deuda PPG {cc} {last}: US$ {v.iloc[0] / 1e9:,.1f} mil millones")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--workers", type=int, default=8, help="consultas simultáneas a la API (por defecto 8)")
+    parser.add_argument("--force", action="store_true", help="descargar aunque la edición no haya cambiado")
+    parser.add_argument("--check", action="store_true", help="sólo informar si hay una edición nueva")
+    args = parser.parse_args()
+
+    from validate_ids import report, validate
+
+    old = stored_metadata()
+    current = old.get("edicion_ids_lastupdated")
+    published = api_edition()
+    print(f"Edición IDS en la API: {published} · edición local: {current or 'ninguna'}")
+    if args.check:
+        sys.exit(10 if published != current else 0)
+    if published == current and not args.force:
+        print("La base ya está al día. Use --force para descargarla de nuevo.")
+        return
+
+    ids, catalog, gdp, meta = download(args.workers)
+
+    print("\nValidando…")
+    if not report(validate(ids.copy(), gdp, old)):
+        print("\nValidación fallida: no se modificaron los archivos de data/ids.", file=sys.stderr)
+        sys.exit(1)
+
+    write_atomic(ids, catalog, gdp, meta)
+    summarize(old, meta, ids)
+    print(f"\nArchivos actualizados en {OUT_DIR.relative_to(ROOT)}/")
 
 
 if __name__ == "__main__":

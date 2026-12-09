@@ -9,7 +9,7 @@ import streamlit as st
 
 from core import ids_data as ids
 from core.iati_data import IATI_SNAPSHOTS, data_quality_report, load_iati_dataset
-from core.theme import MULTILATERAL_LABELS, fmt_num, fmt_usd, kpi_row, page_header
+from core.theme import fmt_num, fmt_usd, page_header
 
 MAX_ROWS = 5_000
 
@@ -18,9 +18,8 @@ def render() -> None:
     page_header(
         "Bases de datos",
         "Explore, verifique y descargue las bases que alimentan el tablero.",
-        eyebrow="Datos",
     )
-    tab_ids, tab_iati, tab_meth = st.tabs(["IDS · Banco Mundial", "IATI · aprobaciones", "Metodología y calidad"])
+    tab_ids, tab_iati, tab_meth = st.tabs(["IDS (Banco Mundial)", "IATI", "Metodología"])
     with tab_ids:
         _ids_explorer()
     with tab_iati:
@@ -33,14 +32,10 @@ def _ids_explorer() -> None:
     meta = ids.load_metadata()
     df = ids.load_ids()
     catalog = ids.load_series_catalog().set_index("series_code")
-    kpi_row(
-        [
-            {"label": "Observaciones", "value": fmt_num(len(df)), "sub": "sin valores vacíos"},
-            {"label": "Series", "value": fmt_num(df["series_code"].nunique())},
-            {"label": "Economías", "value": fmt_num(df["country_code"].nunique()), "sub": "22 países + agregado ALC + Costa Rica (legado)"},
-            {"label": "Actualización IDS", "value": meta.get("edicion_ids_lastupdated", "–"),
-             "sub": f"Descargado {meta.get('descargado_utc', '')[:10]}"},
-        ]
+    st.caption(
+        f"{fmt_num(len(df))} observaciones · {fmt_num(df['series_code'].nunique())} series · "
+        f"{fmt_num(df['country_code'].nunique())} economías (22 países, agregado ALC y Costa Rica con la edición 2024) · "
+        f"actualización IDS {meta.get('edicion_ids_lastupdated', '–')}, descargada {meta.get('descargado_utc', '')[:10]}"
     )
     names = ids.countries()
     c1, c2, c3 = st.columns([1, 1, 2])
@@ -48,7 +43,7 @@ def _ids_explorer() -> None:
         sel_c = st.multiselect("Países", list(names), default=ids.FONPLATA_COUNTRIES, format_func=names.get, key="dx_paises")
     with c2:
         cps = sorted(df["counterpart"].astype(str).unique(), key=lambda c: (c != "World", c))
-        sel_cp = st.multiselect("Acreedor", cps, default=["World"], format_func=lambda c: MULTILATERAL_LABELS.get(c, c), key="dx_cp")
+        sel_cp = st.multiselect("Acreedor", cps, default=["World"], key="dx_cp")
     with c3:
         codes = sorted(df["series_code"].astype(str).unique())
         sel_s = st.multiselect(
@@ -70,7 +65,6 @@ def _ids_explorer() -> None:
     )
     view = view[sorted(view.columns, reverse=True)].round(2).reset_index()
     view.insert(3, "serie", view["series_code"].astype(str).map(catalog["series_name"]))
-    view["counterpart"] = view["counterpart"].astype(str).map(lambda c: MULTILATERAL_LABELS.get(c, c))
     view = view.rename(columns={"country": "País", "counterpart": "Acreedor", "series_code": "Código", "serie": "Serie"})
     view.columns = [str(c) for c in view.columns]
     st.caption(f"{fmt_num(len(sub))} observaciones · años en columnas, del más reciente al más antiguo")
@@ -88,16 +82,10 @@ def _iati_section() -> None:
     for label, path in IATI_SNAPSHOTS.items():
         rep = data_quality_report(path)
         st.markdown(f"#### Snapshot {label}")
-        kpi_row(
-            [
-                {"label": "Filas (limpias)", "value": fmt_num(rep["filas_limpias"]), "sub": f"de {fmt_num(rep['filas_crudas'])} crudas"},
-                {"label": "Monto total", "value": fmt_usd(rep["monto_total_usd"])},
-                {"label": "Período", "value": f"{rep['fecha_min'][:4]}–{rep['fecha_max'][:4]}"},
-                {"label": "Fuentes", "value": str(len(rep["fuentes"])),
-                 "sub": " · ".join(f"{k} {fmt_num(v)}" for k, v in rep["fuentes"].items())},
-            ]
-        )
         st.markdown(
+            f"- Filas: **{fmt_num(rep['filas_limpias'])}** limpias de {fmt_num(rep['filas_crudas'])} crudas; "
+            f"monto total {fmt_usd(rep['monto_total_usd'])}; período {rep['fecha_min'][:4]}–{rep['fecha_max'][:4]}\n"
+            f"- Filas por fuente: " + " · ".join(f"{k} {fmt_num(v)}" for k, v in rep["fuentes"].items()) + "\n"
             f"- Excluidas por duplicación CAF: **{rep['excluidas_caf']}** filas\n"
             f"- Filas con monto cero o negativo eliminadas: **{rep['monto_cero_o_negativo']}**\n"
             f"- Proyectos reasignados a Dominica (estaban como Rep. Dominicana): **{rep['reasignadas_dominica']}** filas\n"
@@ -126,7 +114,7 @@ def _methodology() -> None:
 **International Debt Statistics (IDS)** — Banco Mundial, API v2 (fuente 6), actualización
 **{meta.get('edicion_ids_lastupdated', '–')}**. Datos observados hasta **{meta.get('ultimo_anio_observado', '–')}**;
 los años posteriores son proyecciones del servicio de la deuda ya contratada y se muestran sólo si se activan.
-La base se regenera con `python scripts/update_ids.py`.
+La base se actualiza desde la API del Banco Mundial con `python scripts/update_ids.py` (ver README).
 
 * **Deuda por acreedor**: la deuda pública y con garantía pública (PPG) se descompone en categorías
   excluyentes — multilateral, bilateral, bonos, bancos comerciales y otros privados — que suman el total.
