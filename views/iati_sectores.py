@@ -9,7 +9,6 @@ from io import BytesIO
 from core.dates import extract_transaction_years, parse_transaction_dates
 from core.downloads import build_csv_filename, download_csv_button
 from core.iati_data import get_mdb_color_map, load_iati_dataset, order_sources, standardise_recipient_countries
-from core.theme import ACCENT, INK, MACRO_COLORS, SEQUENTIAL, page_header, show_chart
 from views._common import iati_snapshot_select
 
 # Utilidad para manejar multiselect con opción "Seleccionar todo"
@@ -27,8 +26,16 @@ def get_default_index(options: list[str], desired_option: str) -> int:
     except ValueError:
         return 0
 
-# Paleta fija por macro sector (theme.MACRO_COLORS, orden validado).
-MACRO_COLOR_MAP = MACRO_COLORS
+# Paleta de colores fija para cada macro sector
+MACRO_COLOR_MAP = {
+    "Social": "#001524",
+    "Productivo": "#15616D",
+    "Infraestructura": "#8AA79F",
+    "Ambiental": "#FFECD1",
+    "Gobernanza/Público": "#BC8B70",
+    "Multisectorial/Otros": "#78290F",
+    "Administrativo / No asignado": "#FF7D00",
+}
 
 
 @st.cache_resource(show_spinner=False)
@@ -59,18 +66,9 @@ def load_sectores(snapshot_path: str) -> pd.DataFrame | None:
     df["month"] = df["transactiondate_isodate"].dt.to_period("M").astype(str)
     return df
 
-SUBPAGE_INFO = {
-    "Panorama de sectores": "Distribución de las aprobaciones por macro sector y su evolución anual.",
-    "Comparador A vs B": "Compare dos combinaciones de macro sector, MDB y país.",
-    "Ficha de sector": "Principales países y MDBs de un macro sector.",
-    "Matrices de concentración": "Peso de cada macro sector por país y por año.",
-    "Intensidad y estructura": "Monto total vs. ticket promedio, y flujos MDB → sector → país.",
-    "Tabla maestra": "Registros filtrados, listos para descargar.",
-}
-
-
 def render():
     snapshot_path, snapshot_label = iati_snapshot_select()
+    st.caption(f"Snapshot IATI: {snapshot_label}")
     df = load_sectores(snapshot_path)
     if df is None:
         st.info("No se pudieron cargar los datos.")
@@ -143,7 +141,7 @@ def render():
                 "Año", min_year, max_year, (min_year, max_year), step=1
             )
         subpage = st.radio(
-            "Vista",
+            "Subpáginas",
             [
                 "Panorama de sectores",
                 "Comparador A vs B",
@@ -192,10 +190,7 @@ def render():
             selected_countries_tabla = st.multiselect(
                 "País", country_list_tabla, default=country_list_tabla, key="paises_maestra"
             )
-        rango_fp = st.checkbox(
-            "Rango FP",
-            help="Limita las operaciones al rango de montos (mín.–máx.) de los préstamos de FONPLATA.",
-        )
+        rango_fp = st.checkbox("Rango FP")
     # Apply filters
     mask = (df["year"].between(*year_range)) & (df["value_usd"] >= 0)
     df_f = df[mask].copy()
@@ -212,7 +207,6 @@ def render():
     if rango_fp:
         df_f = df_f[df_f["value_usd"].between(fp_min, fp_max)]
     top_n = 10
-    page_header(subpage, f"{SUBPAGE_INFO.get(subpage, '')} Snapshot IATI {snapshot_label}.", eyebrow="Sectores · IATI")
 
     # Mapear los macro sectores presentes a los colores predefinidos para
     # asegurar consistencia incluso cuando se filtran datos por fechas u otros
@@ -224,6 +218,7 @@ def render():
     }
 
     if subpage == "Panorama de sectores":
+        st.title("Panorama de Sectores")
         df_macro = (
             df_f.groupby("macro_sector")
             .agg(value_usd=("value_usd", "sum"), ops=("iatiidentifier", "count"))
@@ -232,47 +227,46 @@ def render():
         df_macro["value_usd"] = df_macro["value_usd"] / 1e6
         df_macro["ticket"] = df_macro["value_usd"] / df_macro["ops"]
         df_top = df_macro.tail(top_n).reset_index()
-        df_top["share"] = df_top["value_usd"] / df_top["value_usd"].sum() * 100
-        df_top["label"] = df_top.apply(
-            lambda r: f"US$ {r.value_usd / 1e3:,.1f} mil M · {r.share:,.1f}%".replace(",", "_").replace(".", ",").replace("_", "."),
-            axis=1,
-        )
-        # Orden de mayor a menor para apilados y leyenda (el mayor queda en la base).
-        macro_order = df_top.sort_values("value_usd", ascending=False)["macro_sector"].tolist()
-        fig_bar = px.bar(
-            df_top,
-            x="value_usd",
-            y="macro_sector",
-            orientation="h",
-            text="label",
-            labels={"value_usd": "Millones de USD", "macro_sector": ""},
-            custom_data=["ops", "ticket", "share"],
-            title="Aprobaciones acumuladas por macro sector",
-        )
-        fig_bar.update_traces(
-            marker_color=[macro_color_map.get(m, ACCENT) for m in df_top["macro_sector"]],
-            textposition="outside",
-            cliponaxis=False,
-            hovertemplate=(
-                "<b>%{y}</b><br>US$ %{x:,.0f} M (%{customdata[2]:.1f}%)<br>"
-                "%{customdata[0]} operaciones · ticket medio US$ %{customdata[1]:,.1f} M<extra></extra>"
-            ),
-        )
-        fig_bar.update_xaxes(showgrid=True, gridcolor="#e7e7e7")
-        fig_bar.update_yaxes(showgrid=False)
-        fig_bar.update_layout(margin=dict(r=170))
-        show_chart(fig_bar, height=360)
-        download_csv_button(
-            df_top.drop(columns=["label"]).rename(
-                columns={
-                    "value_usd": "valor_millones_usd",
-                    "ops": "numero_actividades",
-                    "ticket": "ticket_promedio_millones_usd",
-                    "share": "participacion_porcentaje",
-                }
-            ),
-            build_csv_filename("sectores_panorama", "macro_totales"),
-        )
+        macro_order = df_top["macro_sector"].tolist()
+        col_bar, col_donut = st.columns(2)
+        with col_bar:
+            fig_bar = px.bar(
+                df_top,
+                x="value_usd",
+                y="macro_sector",
+                orientation="h",
+                labels={"value_usd": "USD (millones)", "macro_sector": "Macro sector"},
+                hover_data={"value_usd":":.2f","ops":True,"ticket":":.2f"},
+                color_discrete_sequence=["#fca311"],
+            )
+            fig_bar.update_layout(yaxis={"categoryorder": "array", "categoryarray": macro_order})
+            st.plotly_chart(fig_bar, width="stretch")
+            download_csv_button(
+                df_top.rename(
+                    columns={
+                        "value_usd": "valor_millones_usd",
+                        "ops": "numero_actividades",
+                        "ticket": "ticket_promedio_millones_usd",
+                    }
+                ),
+                build_csv_filename("sectores_panorama", "macro_totales"),
+            )
+        with col_donut:
+            df_donut = df_macro.reset_index()
+            fig_donut = px.pie(
+                df_donut,
+                names="macro_sector",
+                values="value_usd",
+                hole=0.4,
+                color="macro_sector",
+                color_discrete_map=macro_color_map,
+            )
+            fig_donut.update_traces(hovertemplate="%{label}: %{value:,.2f} millones")
+            st.plotly_chart(fig_donut, width="stretch")
+            download_csv_button(
+                df_donut.rename(columns={"value_usd": "valor_millones_usd"}),
+                build_csv_filename("sectores_panorama", "macro_participacion"),
+            )
 
         df_year_macro = (
             df_f[df_f["macro_sector"].isin(macro_order)]
@@ -283,6 +277,22 @@ def render():
         df_year_macro["macro_sector"] = pd.Categorical(
             df_year_macro["macro_sector"], categories=macro_order, ordered=True
         )
+        # Leyenda manual centrada entre los dos gráficos de barras
+        if macro_order:
+            legend_items = [
+                f"<span style='display:inline-flex;align-items:center;margin-right:8px;'>"
+                f"<span style='width:12px;height:12px;background-color:{macro_color_map[m]};"
+                f"display:inline-block;border-radius:2px;margin-right:4px;'></span>{m}</span>"
+                for m in macro_order
+                if m in macro_color_map
+            ]
+            legend_html = (
+                "<div style='text-align:center;margin-bottom:10px;'>"
+                + "".join(legend_items)
+                + "</div>"
+            )
+            st.markdown(legend_html, unsafe_allow_html=True)
+
         col_stack, col_percent = st.columns(2)
 
         with col_stack:
@@ -293,15 +303,15 @@ def render():
                 color="macro_sector",
                 category_orders={"macro_sector": macro_order},
                 labels={
-                    "year": "",
+                    "year": "Año",
                     "value_usd": "USD (millones)",
-                    "macro_sector": "",
+                    "macro_sector": "Macro sector",
                 },
                 color_discrete_map=macro_color_map,
                 barmode="stack",
             )
-            fig_stack.update_layout(title="Evolución anual (millones de USD)", legend=dict(traceorder="normal"))
-            show_chart(fig_stack)
+            fig_stack.update_layout(showlegend=False)
+            st.plotly_chart(fig_stack, width="stretch")
             download_csv_button(
                 df_year_macro.rename(columns={"value_usd": "valor_millones_usd"}),
                 build_csv_filename("sectores_panorama", "macro_series"),
@@ -319,16 +329,16 @@ def render():
                 color="macro_sector",
                 category_orders={"macro_sector": macro_order},
                 labels={
-                    "year": "",
+                    "year": "Año",
                     "percent": "Participación (%)",
-                    "macro_sector": "",
+                    "macro_sector": "Macro sector",
                 },
                 color_discrete_map=macro_color_map,
                 barmode="stack",
             )
-            fig_percent.update_yaxes(range=[0, 100], ticksuffix="%")
-            fig_percent.update_layout(title="Composición anual (%)", showlegend=False)
-            show_chart(fig_percent)
+            fig_percent.update_yaxes(range=[0, 100])
+            fig_percent.update_layout(showlegend=False)
+            st.plotly_chart(fig_percent, width="stretch")
             download_csv_button(
                 df_percent.rename(
                     columns={
@@ -417,7 +427,7 @@ def render():
             )
         )
         fig_bar.update_xaxes(title="")
-        show_chart(fig_bar)
+        st.plotly_chart(fig_bar, width="stretch")
         download_csv_button(
             comp_df.rename(columns={"value_usd": "valor_millones_usd"}),
             build_csv_filename("sectores_comparador", "series"),
@@ -592,7 +602,7 @@ def render():
             ),
             margin=dict(t=70, b=120),
         )
-        show_chart(fig_pct)
+        st.plotly_chart(fig_pct, width="stretch")
         dist_exports = []
         for label, macro_sel, country_sel, subset, dist_df in dist_results:
             if dist_df is None or dist_df.empty:
@@ -664,10 +674,10 @@ def render():
                 y="recipientcountry_codename",
                 orientation="h",
                 labels={"value_usd": "USD (millones)", "recipientcountry_codename": "País"},
-                color_discrete_sequence=[ACCENT],
+                color_discrete_sequence=["#fca311"],
             )
             fig_country.update_layout(yaxis={"categoryorder": "total ascending"})
-            show_chart(fig_country)
+            st.plotly_chart(fig_country, width="stretch")
             download_csv_button(
                 top_countries.rename(columns={"value_usd": "valor_millones_usd"}),
                 build_csv_filename("sectores_ficha", sector_sel, "paises"),
@@ -684,7 +694,7 @@ def render():
                 category_orders={"source": source_order},
                 color_discrete_map=source_color_map,
             )
-            show_chart(fig_source)
+            st.plotly_chart(fig_source, width="stretch")
             download_csv_button(
                 top_sources.rename(columns={"value_usd": "valor_millones_usd"}),
                 build_csv_filename("sectores_ficha", sector_sel, "mdbs"),
@@ -725,6 +735,7 @@ def render():
             st.dataframe(summary, width="stretch")
 
     elif subpage == "Matrices de concentración":
+        st.title("Matrices de concentración")
         df_focus = df_f[df_f["recipientcountry_codename"].isin(selected_country_names)]
         sector_order = (
             df_focus.groupby("macro_sector")["value_usd"]
@@ -749,14 +760,14 @@ def render():
                 x=pivot.columns,
                 y=pivot.index,
                 colorbar=dict(title="Participación (%)"),
-                colorscale=SEQUENTIAL,
+                colorscale="YlOrRd",
                 zmin=0,
                 zmax=100,
                 hovertemplate="%{y} - %{x}: %{z:.1f}%<extra></extra>",
             )
         )
         fig_heat.update_yaxes(autorange="reversed")
-        show_chart(fig_heat)
+        st.plotly_chart(fig_heat, width="stretch")
         download_csv_button(
             pivot.reset_index().rename(columns={"macro_sector": "macro_sector"}),
             build_csv_filename("sectores_matrices", "macro_vs_pais"),
@@ -780,14 +791,14 @@ def render():
                 x=pivot2.columns,
                 y=pivot2.index,
                 colorbar=dict(title="Participación (%)"),
-                colorscale=SEQUENTIAL,
+                colorscale="YlOrRd",
                 zmin=0,
                 zmax=100,
                 hovertemplate="%{y} - %{x}: %{z:.1f}%<extra></extra>",
             )
         )
         fig_heat2.update_yaxes(autorange="reversed")
-        show_chart(fig_heat2)
+        st.plotly_chart(fig_heat2, width="stretch")
         download_csv_button(
             pivot2.reset_index().rename(columns={"index": "macro_sector"}),
             build_csv_filename("sectores_matrices", "macro_vs_ano"),
@@ -864,7 +875,7 @@ def render():
             symbol_map=symbol_map,
         )
         fig_bubble.update_traces(marker=dict(size=12))
-        show_chart(fig_bubble)
+        st.plotly_chart(fig_bubble, width="stretch")
         download_csv_button(
             bubble_df.rename(
                 columns={
@@ -973,7 +984,7 @@ def render():
             node_base_color = [node_default_color] * len(nodes)
             node_highlight = [False] * len(nodes)
             macro_country_color = "#D3D3D3"
-            label_color = INK
+            label_color = "#1a1a1a"
 
             def highlight_row(row):
                 if focus == "MDBs" and focus_value:
@@ -1029,8 +1040,8 @@ def render():
                     textfont=dict(color=label_color),
                 )
             )
-            fig_sankey.update_layout(height=620)
-            show_chart(fig_sankey)
+            fig_sankey.update_layout(height=600, width=1000)
+            st.plotly_chart(fig_sankey, width="stretch")
             download_csv_button(
                 sankey_df.rename(
                     columns={

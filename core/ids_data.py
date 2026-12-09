@@ -42,13 +42,14 @@ CREDITORS = {
     "PROP": "Otros privados",
 }
 IMF_LABEL = "FMI"
+# Colores originales por SC3 (SC3_COLOR_OVERRIDES) con etiquetas en español.
 CREDITOR_COLORS = {
-    "Multilateral": "#257de0",
-    "Bilateral": "#f47230",
-    "Bonos": "#00b894",
-    "Bancos comerciales": "#f2a600",
-    "Otros privados": "#ee7fac",
-    IMF_LABEL: "#6a4ce2",
+    "Multilateral": "#4CAF50",
+    "Bilateral": "#5E7FD7",
+    "Bonos": "#2F3847",
+    "Bancos comerciales": "#D6B23F",
+    "Otros privados": "#7655A6",
+    IMF_LABEL: "#8B2F2F",
 }
 
 CONDITIONS = {
@@ -173,15 +174,6 @@ def debt_by_multilateral(country_code: str, measure: str, debtor: str) -> pd.Dat
     df = df[df["counterpart_code"] != "WLD"]
     return df[["year", "counterpart", "counterpart_type", "value"]]
 
-
-def fold_multilaterals(df: pd.DataFrame, keep: list[str], include_imf: bool) -> pd.DataFrame:
-    """Agrupa los acreedores fuera de ``keep`` en "Otros" (máx. 8 colores)."""
-
-    out = df.copy()
-    if not include_imf:
-        out = out[out["counterpart"] != "IMF"]
-    out["group"] = out["counterpart"].where(out["counterpart"].isin(keep + ["IMF"]), "Otros")
-    return out.groupby(["year", "group"], as_index=False)["value"].sum()
 
 
 def conditions(country_codes: list[str], indicator: str, counterparts: list[str]) -> pd.DataFrame:
