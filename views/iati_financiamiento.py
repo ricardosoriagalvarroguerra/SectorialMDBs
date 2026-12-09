@@ -3,10 +3,11 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 
-from color_utils import get_mdb_color_map, order_sources
-from date_utils import extract_transaction_years, parse_transaction_dates
-from download_utils import build_csv_filename, download_csv_button
-from data_utils import load_iati_dataset, standardise_recipient_countries
+from core.dates import extract_transaction_years, parse_transaction_dates
+from core.downloads import build_csv_filename, download_csv_button
+from core.iati_data import get_mdb_color_map, load_iati_dataset, order_sources, standardise_recipient_countries
+from core.theme import INK, MDB_LABELS, fmt_num, fmt_pct, fmt_usd, kpi_row, page_header, show_chart
+from views._common import iati_snapshot_select
 
 
 @st.cache_resource(show_spinner=False)
@@ -31,9 +32,13 @@ def load_financiamiento(snapshot_path: str) -> pd.DataFrame | None:
     return df
 
 
-def render(snapshot_path: str, snapshot_label: str) -> None:
-    st.title("Financiamiento para el desarrollo")
-    st.caption(f"Snapshot: {snapshot_label}")
+def render() -> None:
+    snapshot_path, snapshot_label = iati_snapshot_select()
+    page_header(
+        "Financiamiento para el desarrollo",
+        f"Aprobaciones reportadas en IATI por FONPLATA, BID, Banco Mundial y CAF · snapshot {snapshot_label}.",
+        eyebrow="IATI",
+    )
 
     df = load_financiamiento(snapshot_path)
     if df is None or df.empty:
@@ -105,13 +110,25 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
                 step=1,
             )
 
-        selected_view = st.radio("Subpágina", view_options, index=0)
+        selected_view = st.radio("Vista", view_options, index=0, key="fin_vista")
         if selected_view == "Resumen general":
-            selected_countries = st.multiselect(
-                "País",
-                options=country_list,
-                default=country_list,
+            preset = st.radio(
+                "Países",
+                ["Todos", "Miembros FONPLATA", "Personalizado"],
+                horizontal=False,
+                key="fin_paises_preset",
             )
+            if preset == "Todos":
+                selected_countries = country_list
+            elif preset == "Miembros FONPLATA":
+                selected_countries = [c for c in focus_countries if c in country_list]
+            else:
+                selected_countries = st.multiselect(
+                    "Seleccione países",
+                    options=country_list,
+                    default=[c for c in focus_countries if c in country_list],
+                    key="fin_paises_custom",
+                )
             selected_macros = st.multiselect(
                 "Macro sector",
                 options=macro_sectors,
@@ -165,7 +182,22 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
         ordered_sources = order_sources(available_sources)
         color_map = get_mdb_color_map(ordered_sources)
 
+        total_usd = float(df_view["value_usd"].sum())
+        n_ops = int(df_view["iatiidentifier"].nunique())
+        by_src = df_view.groupby("source", observed=True)["value_usd"].sum().sort_values(ascending=False)
+        fp_share = by_src.get("FONPLATA", 0.0) / total_usd * 100 if total_usd else None
+        kpi_row(
+            [
+                {"label": f"Aprobaciones {start_year}–{end_year}", "value": fmt_usd(total_usd),
+                 "sub": f"{len(selected_countries)} países seleccionados"},
+                {"label": "Operaciones", "value": fmt_num(n_ops), "sub": f"Ticket medio {fmt_usd(total_usd / n_ops if n_ops else None)}"},
+                {"label": "Mayor fuente", "value": MDB_LABELS.get(str(by_src.index[0]), str(by_src.index[0])) if len(by_src) else "–",
+                 "sub": fmt_pct(by_src.iloc[0] / total_usd * 100) + " del total" if len(by_src) and total_usd else ""},
+                {"label": "Participación FONPLATA", "value": fmt_pct(fp_share), "sub": fmt_usd(by_src.get("FONPLATA", 0.0))},
+            ]
+        )
         st.subheader("Evolución del financiamiento por fuente")
+        st.caption("Millones de USD por año. Misma escala vertical en los cuatro paneles para comparar magnitudes.")
 
         aggregated_sources = (
             df_view.groupby(["source", "transaction_year"], as_index=False)["value_usd"].sum()
@@ -183,9 +215,8 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
             if source_df.empty:
                 continue
 
-            source_key = source.lower().replace(" ", "")
-            remove_x_title = source_key in {"iadb", "fonplata"}
-            remove_y_title = source_key in {"iadb", "worldbank"}
+            remove_x_title = True
+            remove_y_title = True
 
             grouped = (
                 source_df.groupby("transaction_year", as_index=False)["value_usd"]
@@ -207,7 +238,7 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
                 color_discrete_sequence=[color_map[source]],
             )
             fig.update_traces(
-                hovertemplate="Año: %{x}<br>Monto: %{y:.2f} millones USD<extra></extra>"
+                hovertemplate="%{x}: US$ %{y:,.1f} M<extra></extra>"
             )
             fig.update_xaxes(
                 type="category",
@@ -215,20 +246,21 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
                 categoryarray=year_order_str,
             )
             if y_axis_max is not None:
-                fig.update_yaxes(range=[0, y_axis_max], tickformat=",.2f")
+                fig.update_yaxes(range=[0, y_axis_max * 1.05], tickformat=",.0f")
             else:
-                fig.update_yaxes(tickformat=",.2f")
+                fig.update_yaxes(tickformat=",.0f")
             if remove_x_title:
                 fig.update_xaxes(title_text=None)
             if remove_y_title:
                 fig.update_yaxes(title_text=None)
             fig.update_layout(
-                title={"text": source, "x": 0.5, "xanchor": "center"},
+                title={"text": MDB_LABELS.get(source, source)},
                 margin=dict(l=0, r=0, t=40, b=0),
                 height=280,
             )
 
-            columns[idx % 2].plotly_chart(fig, width="stretch")
+            with columns[idx % 2]:
+                show_chart(fig, key=f"fin_src_{source}")
             download_df = grouped[["transaction_year", "value_usd", "value_millions"]].rename(
                 columns={
                     "transaction_year": "anio",
@@ -288,7 +320,7 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
         )
         fig_total.update_layout(
             yaxis_title="Participación del total (%)",
-            margin=dict(l=0, r=0, t=10, b=0),
+            margin=dict(l=0, r=0, t=40, b=0),
             barmode="stack",
             yaxis=dict(range=[0, 100]),
             height=360,
@@ -298,7 +330,8 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
             categoryorder="array",
             categoryarray=year_order_str,
         )
-        fig_total.update_traces(texttemplate="%{y:.1f}%", textposition="inside")
+        fig_total.update_traces(texttemplate="%{y:.0f}%", textposition="inside", insidetextfont=dict(color="#ffffff", size=11))
+        fig_total.update_layout(uniformtext_minsize=10, uniformtext_mode="hide")
 
         for trace in fig_total.data:
             source_name = trace.name
@@ -319,7 +352,7 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
                 "Monto: %{customdata[0]:,.2f} millones USD<extra></extra>"
             )
 
-        st.plotly_chart(fig_total, width="stretch")
+        show_chart(fig_total)
         download_df = percentages[
             ["transaction_year", "source", "value_usd", "value_millions", "percentage"]
         ].rename(
@@ -367,7 +400,7 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
         )
         fig_absolute.update_layout(
             yaxis_title="Monto total (millones USD)",
-            margin=dict(l=0, r=0, t=10, b=0),
+            margin=dict(l=0, r=0, t=40, b=0),
             barmode="stack",
             height=360,
         )
@@ -402,7 +435,7 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
                 "Participación: %{customdata[0]:.1f}%<extra></extra>"
             )
 
-        st.plotly_chart(fig_absolute, width="stretch")
+        show_chart(fig_absolute)
 
         download_amounts_df = year_source_totals[
             ["transaction_year", "source", "value_usd", "value_millions"]
@@ -514,7 +547,7 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
                 "Actividades: %{customdata[2]}<extra></extra>"
             )
         )
-        st.plotly_chart(fig_bubble, width="stretch")
+        show_chart(fig_bubble)
         download_csv_button(
             bubble_df.rename(
                 columns={
@@ -616,9 +649,8 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
         node_default_color = "rgba(200,200,200,0.8)"
         node_base_color = [node_default_color] * len(nodes)
         node_highlight = [False] * len(nodes)
-        theme_base = st.get_option("theme.base") or "light"
         country_color = "#D3D3D3"
-        label_color = "#FFFFFF" if theme_base == "light" else "#000000"
+        label_color = INK
 
         for name in sources_nodes:
             idx = node_indices[name]
@@ -666,8 +698,8 @@ def render(snapshot_path: str, snapshot_label: str) -> None:
                 textfont=dict(color=label_color),
             )
         )
-        fig_sankey.update_layout(height=500, width=1000)
-        st.plotly_chart(fig_sankey, width="stretch")
+        fig_sankey.update_layout(height=520)
+        show_chart(fig_sankey)
         download_csv_button(
             sankey_df.rename(
                 columns={
