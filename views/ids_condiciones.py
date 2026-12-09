@@ -10,7 +10,7 @@ from core.downloads import build_csv_filename, download_csv_button
 from core.theme import MULTILATERAL_ORDER, page_header, show_chart, source_note
 from views import _common as ui
 
-BAR_COLOR = "#fca311"  # color original de esta página
+BAR_COLOR = "#fca311"
 GRID_COUNTRIES = ["ARG", "BOL", "BRA", "PRY"]
 COUNTERPART_CODES = {
     "IDB": "909", "WB-IBRD": "901", "WB-IDA": "905", "WB-MIGA": "902", "CAF": "920", "FONPLATA": "898",

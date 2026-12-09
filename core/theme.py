@@ -19,7 +19,7 @@ GRID = "#e7e7e7"
 AXIS = "#c2c2c2"
 ACCENT = "#0b2545"
 
-# Fuentes IATI: colores originales del tablero (color_utils.BASE_SOURCE_COLORS).
+# Fuentes IATI: color fijo por entidad.
 MDB_ORDER = ["FONPLATA", "IADB", "WorldBank", "CAF"]
 MDB_COLORS = {
     "FONPLATA": "#c1121f",
@@ -28,7 +28,7 @@ MDB_COLORS = {
     "CAF": "#29bf12",
 }
 
-# Acreedores multilaterales en IDS: paleta original (MULTILATERAL_COLOR_MAP).
+# Acreedores multilaterales en IDS: color fijo por entidad.
 MULTILATERAL_COLORS = {
     "BIS": "#fff15c",
     "BCIE": "#7cc6fe",
@@ -45,7 +45,6 @@ MULTILATERAL_COLORS = {
     "WB-MIGA": "#1f78d1",
     "NDB": "#5e2b97",
     "IFC": "#7f3f98",
-    # Acreedores nuevos en la edición actual (no existían en la base anterior).
     "CDB": "#9c6644",
     "IMF": "#8B2F2F",
 }

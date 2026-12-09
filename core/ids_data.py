@@ -42,7 +42,7 @@ CREDITORS = {
     "PROP": "Otros privados",
 }
 IMF_LABEL = "FMI"
-# Colores originales por SC3 (SC3_COLOR_OVERRIDES) con etiquetas en español.
+# Colores por tipo de acreedor.
 CREDITOR_COLORS = {
     "Multilateral": "#4CAF50",
     "Bilateral": "#5E7FD7",
